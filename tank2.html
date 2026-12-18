@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>Digital Aquarium</title>
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: #02101a;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, sans-serif;
+      user-select: none;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+    }
+    #hud {
+      position: fixed;
+      top: 10px;
+      left: 12px;
+      font-size: 11px;
+      letter-spacing: 0.5px;
+      color: rgba(180, 235, 255, 0.55);
+      pointer-events: none;
+    }
+    #hint {
+      position: fixed;
+      bottom: 10px;
+      right: 12px;
+      font-size: 11px;
+      color: rgba(180, 235, 255, 0.3);
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">MQTT: connecting...</div>
+  <div id="hint">Tap to feed • Double-tap for fullscreen</div>
+  <canvas id="tank"></canvas>
+
+  <script>
+    // MUST match the exact same MQTT_TOPIC in feeder.html
+    const MQTT_TOPIC = 'my-desk-fish-9843/feed';
+    const BROKER_URL = 'wss://broker.hivemq.com:8884/mqtt';
+
+    const canvas = document.getElementById('tank');
+    const ctx = canvas.getContext('2d');
+    const hud = document.getElementById('hud');
+
+    let W = window.innerWidth;
+    let H = window.innerHeight;
+    function resize() {
+      W = canvas.width = window.innerWidth;
+      H = canvas.height = window.innerHeight;
+      initPlantsAndPebbles();
+    }
+    window.addEventListener('resize', resize);
+
+    // --- Environment: Plants, Pebbles, Bubbles, Light Rays ---
+    let plants = [];
+    let pebbles = [];
+    const bubbles = [];
+    const flakes = [];
+    const ripples = [];
+
+    function initPlantsAndPebbles() {
+      plants = [];
+      const plantCount = Math.max(8, Math.floor(W / 65));
+      for (let i = 0; i < plantCount; i++) {
+        plants.push({
+          x: (i / plantCount) * W + (Math.random() - 0.5) * 40,
+          height: 60 + Math.random() * (H * 0.26),
+          width: 7 + Math.random() * 8,
+          phase: Math.random() * Math.PI * 2,
+          speed: 0.0012 + Math.random() * 0.0012,
+          hue: 125 + Math.random() * 35
+        });
+      }
+
+      pebbles = [];
+      const pebbleCount = Math.max(25, Math.floor(W / 20));
+      for (let i = 0; i < pebbleCount; i++) {
+        pebbles.push({
+          x: Math.random() * W,
+          y: H - 6 - Math.random() * 18,
+          rx: 6 + Math.random() * 14,
+          ry: 4 + Math.random() * 7,
+          shade: 25 + Math.random() * 25
+        });
+      }
+    }
+
+    resize();
+
+    for (let i = 0; i < 28; i++) {
+      bubbles.push({
+        x: Math.random() * W,
+        y: Math.random() * H,
+        r: 1.5 + Math.random() * 4.5,
+        speed: 0.35 + Math.random() * 0.9,
+        wobble: Math.random() * Math.PI * 2
+      });
+    }
+
+    // --- Realistic Animated Fish ---
+    const SPECIES = [
+      { name: 'goldfish', body: '#ff7b25', belly: '#ffd280', fin: '#ffaa55', size: 1.05, shape: 'round' },
+      { name: 'koi',      body: '#f5f0e6', belly: '#ffffff', fin: '#ff5233', size: 1.25, shape: 'sleek', spot: '#e84118' },
+      { name: 'tang',     body: '#1e90ff', belly: '#4fc3f7', fin: '#ffd600', size: 1.0,  shape: 'tall' },
+      { name: 'tetra',    body: '#00e5ff', belly: '#b2ebf2', fin: '#ff1744', size: 0.65, shape: 'sleek' },
+      { name: 'tetra',    body: '#00e5ff', belly: '#b2ebf2', fin: '#ff1744', size: 0.6,  shape: 'sleek' },
+      { name: 'clown',    body: '#ff6d00', belly: '#ffab40', fin: '#ffffff', size: 0.85, shape: 'round', stripe: true }
+    ];
+
+    const fishes = SPECIES.map((sp) => {
+      const dir = Math.random() > 0.5 ? 1 : -1;
+      return {
+        ...sp,
+        x: 60 + Math.random() * (W - 120),
+        y: 80 + Math.random() * (H - 180),
+        vx: dir * (0.9 + Math.random() * 0.9),
+        vy: (Math.random() - 0.5) * 0.4,
+        dir,
+        angle: 0,
+        tailPhase: Math.random() * Math.PI * 2,
+        target: null,
+        eatPulse: 0
+      };
+    });
+
+    function dropFood(count = 7) {
+      const centerX = W * 0.15 + Math.random() * (W * 0.7);
+      for (let i = 0; i < count; i++) {
+        flakes.push({
+          x: Math.max(20, Math.min(W - 20, centerX + (Math.random() - 0.5) * 140)),
+          y: -10 - Math.random() * 45,
+          vy: 0.55 + Math.random() * 0.55,
+          drift: Math.random() * Math.PI * 2,
+          size: 3 + Math.random() * 3.5,
+          color: Math.random() > 0.4 ? '#f4c430' : '#d2691e',
+          rot: Math.random() * Math.PI * 2
+        });
+      }
+      ripples.push({ x: centerX, y: 12, r: 4, life: 1 });
+    }
+
+    function spawnBubbleBurst(x, y, count = 4) {
+      for (let i = 0; i < count; i++) {
+        bubbles.push({
+          x: x + (Math.random() - 0.5) * 12,
+          y: y + (Math.random() - 0.5) * 8,
+          r: 1.5 + Math.random() * 2.8,
+          speed: 1.0 + Math.random() * 1.1,
+          wobble: Math.random() * Math.PI * 2,
+          temp: true
+        });
+      }
+    }
+
+    // --- MQTT Setup ---
+    const client = mqtt.connect(BROKER_URL, {
+      clientId: 'tank_' + Math.random().toString(16).slice(2, 10)
+    });
+
+    client.on('connect', () => {
+      hud.textContent = 'MQTT: connected';
+      client.subscribe(MQTT_TOPIC);
+    });
+
+    client.on('message', (topic, message) => {
+      if (topic === MQTT_TOPIC) {
+        const amt = parseInt(message.toString(), 10);
+        dropFood(Number.isFinite(amt) ? Math.min(amt, 18) : 7);
+      }
+    });
+
+    client.on('offline', () => {
+      hud.textContent = 'MQTT: reconnecting...';
+    });
+
+    // Tap to feed locally, double-tap for fullscreen
+    let lastTap = 0;
+    canvas.addEventListener('pointerdown', (e) => {
+      const now = Date.now();
+      if (now - lastTap < 300) {
+        if (!document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      } else {
+        dropFood(6);
+      }
+      lastTap = now;
+    });
+
+    // --- Update Loop ---
+    function update(t) {
+      // Bubbles
+      for
