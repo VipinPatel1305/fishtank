@@ -116,14 +116,14 @@
       { name: 'clown',    body: '#ff6d00', belly: '#ffab40', fin: '#ffffff', size: 0.85, shape: 'round', stripe: true }
     ];
 
-    const fishes = SPECIES.map((sp) => {
-      const dir = Math.random() > 0.5 ? 1 : -1;
+    const fishes = SPECIES.map((sp, i) => {
+      const dir = i % 2 === 0 ? 1 : -1;
       return {
         ...sp,
-        x: W * (0.2 + Math.random() * 0.6),
-        y: H * (0.2 + Math.random() * 0.55),
-        vx: dir * (0.9 + Math.random() * 0.9),
-        vy: (Math.random() - 0.5) * 0.4,
+        x: W * (0.18 + (i / SPECIES.length) * 0.65),
+        y: H * (0.2 + ((i * 37) % 100) / 180),
+        vx: dir * (1.0 + Math.random() * 0.6),
+        vy: (Math.random() - 0.5) * 0.35,
         dir,
         angle: 0,
         tailPhase: Math.random() * Math.PI * 2,
@@ -131,15 +131,15 @@
       };
     });
 
-    function dropFood(count = 7) {
+    function dropFood(count = 8) {
       const centerX = W * 0.15 + Math.random() * (W * 0.7);
       for (let i = 0; i < count; i++) {
         flakes.push({
-          x: Math.max(20, Math.min(W - 20, centerX + (Math.random() - 0.5) * 140)),
+          x: Math.max(20, Math.min(W - 20, centerX + (Math.random() - 0.5) * 180)),
           y: -10 - Math.random() * 45,
           vy: 0.55 + Math.random() * 0.55,
           drift: Math.random() * Math.PI * 2,
-          size: 3 + Math.random() * 3.5,
+          size: 3.5 + Math.random() * 3.5,
           color: Math.random() > 0.4 ? '#f4c430' : '#d2691e',
           rot: Math.random() * Math.PI * 2
         });
@@ -160,7 +160,6 @@
       }
     }
 
-    // Tap to feed locally, double-tap for fullscreen
     let lastTap = 0;
     canvas.addEventListener('pointerdown', () => {
       const now = Date.now();
@@ -171,7 +170,7 @@
           document.exitFullscreen?.().catch(() => {});
         }
       } else {
-        dropFood(6);
+        dropFood(8);
       }
       lastTap = now;
     });
@@ -202,22 +201,26 @@
       }
 
       for (const f of fishes) {
+        // Every fish can sense flakes across the whole tank
         let nearest = null;
-        let minDist = 260;
+        let minDist = Infinity;
         for (const fl of flakes) {
           const d = Math.hypot(fl.x - f.x, fl.y - f.y);
-          if (d < minDist) { minDist = d; nearest = fl; }
+          if (d < minDist) {
+            minDist = d;
+            nearest = fl;
+          }
         }
 
         if (nearest) {
           const dx = nearest.x - f.x;
           const dy = nearest.y - f.y;
           const dist = Math.hypot(dx, dy) || 1;
-          const chaseSpeed = 2.6 + (1 - f.size * 0.25);
+          const chaseSpeed = 2.5 + (1 - Math.min(1, f.size * 0.4));
           f.vx += ((dx / dist) * chaseSpeed - f.vx) * 0.08;
           f.vy += ((dy / dist) * chaseSpeed - f.vy) * 0.08;
 
-          if (dist < 22 * f.size + 8) {
+          if (dist < 24 * f.size + 10) {
             const idx = flakes.indexOf(nearest);
             if (idx !== -1) {
               flakes.splice(idx, 1);
@@ -226,26 +229,46 @@
             }
           }
         } else {
-          if (Math.random() < 0.012) f.vy += (Math.random() - 0.5) * 0.65;
-          if (Math.random() < 0.004) f.vx += (Math.random() - 0.5) * 1.4;
-          f.vy *= 0.985;
-          const speed = Math.hypot(f.vx, f.vy);
-          const targetCruise = 0.8 + (1.1 / f.size) * 0.4;
-          if (speed < 0.45) f.vx = f.dir * targetCruise;
-          else if (speed > targetCruise + 0.8) { f.vx *= 0.97; f.vy *= 0.97; }
+          // Gentle cruising
+          if (Math.random() < 0.015) f.vy += (Math.random() - 0.5) * 0.6;
+          if (Math.random() < 0.004) f.vx += (Math.random() - 0.5) * 1.2;
+          f.vy *= 0.98;
+          const speed = Math.hypot(f.vx, f.vy) || 0;
+          const targetCruise = 1.0 + (1.0 / Math.max(0.5, f.size)) * 0.35;
+          if (speed < 0.5) f.vx = f.dir * targetCruise;
+          else if (speed > targetCruise + 0.7) {
+            f.vx *= 0.96;
+            f.vy *= 0.96;
+          }
         }
 
+        // Move
         f.x += f.vx;
         f.y += f.vy;
 
-        const mx = 45 * f.size + 15;
-        if (f.x < mx) f.vx += 0.18;
-        if (f.x > W - mx) f.vx -= 0.18;
-        if (f.y < 48) f.vy += 0.14;
-        if (f.y > H - 55) f.vy -= 0.14;
+        // Hard + soft boundary so no fish can ever leave the screen
+        const mx = Math.min(W * 0.25, 42 * f.size + 14);
+        const topM = 46;
+        const botM = Math.max(topM + 40, H - 54);
 
-        if (f.vx > 0.15) f.dir = 1;
-        if (f.vx < -0.15) f.dir = -1;
+        if (f.x <= mx) {
+          f.x = mx;
+          f.vx = Math.abs(f.vx) || 1.2;
+        } else if (f.x >= W - mx) {
+          f.x = W - mx;
+          f.vx = -(Math.abs(f.vx) || 1.2);
+        }
+
+        if (f.y <= topM) {
+          f.y = topM;
+          f.vy = Math.abs(f.vy) * 0.6;
+        } else if (f.y >= botM) {
+          f.y = botM;
+          f.vy = -Math.abs(f.vy) * 0.6;
+        }
+
+        if (f.vx > 0.12) f.dir = 1;
+        else if (f.vx < -0.12) f.dir = -1;
 
         const targetAngle = Math.atan2(f.vy, Math.abs(f.vx) + 0.6) * f.dir;
         f.angle += (targetAngle - f.angle) * 0.1;
@@ -437,7 +460,6 @@
       }
     }
 
-    // 1) Start the aquarium loop IMMEDIATELY so fish always appear
     function loop(t) {
       update(t);
       drawBackground(t);
@@ -451,7 +473,6 @@
     }
     requestAnimationFrame(loop);
 
-    // 2) Connect to MQTT safely once the script loads
     function initMQTT() {
       if (typeof mqtt === 'undefined') {
         hud.textContent = 'MQTT: loading...';
@@ -469,7 +490,7 @@
         client.on('message', (topic, message) => {
           if (topic === MQTT_TOPIC) {
             const amt = parseInt(message.toString(), 10);
-            dropFood(Number.isFinite(amt) ? Math.min(amt, 18) : 7);
+            dropFood(Number.isFinite(amt) ? Math.min(amt, 18) : 8);
           }
         });
         client.on('offline', () => {
