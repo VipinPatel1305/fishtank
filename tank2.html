@@ -4,7 +4,6 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <title>Digital Aquarium</title>
-  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body {
@@ -26,16 +25,18 @@
       left: 12px;
       font-size: 11px;
       letter-spacing: 0.5px;
-      color: rgba(180, 235, 255, 0.55);
+      color: rgba(180, 235, 255, 0.7);
       pointer-events: none;
+      z-index: 10;
     }
     #hint {
       position: fixed;
       bottom: 10px;
       right: 12px;
       font-size: 11px;
-      color: rgba(180, 235, 255, 0.3);
+      color: rgba(180, 235, 255, 0.35);
       pointer-events: none;
+      z-index: 10;
     }
   </style>
 </head>
@@ -44,8 +45,8 @@
   <div id="hint">Tap to feed • Double-tap for fullscreen</div>
   <canvas id="tank"></canvas>
 
+  <script src="https://unpkg.com/mqtt/dist/mqtt.min.js" defer></script>
   <script>
-    // MUST match the exact same MQTT_TOPIC in feeder.html
     const MQTT_TOPIC = 'my-desk-fish-9843/feed';
     const BROKER_URL = 'wss://broker.hivemq.com:8884/mqtt';
 
@@ -53,16 +54,8 @@
     const ctx = canvas.getContext('2d');
     const hud = document.getElementById('hud');
 
-    let W = window.innerWidth;
-    let H = window.innerHeight;
-    function resize() {
-      W = canvas.width = window.innerWidth;
-      H = canvas.height = window.innerHeight;
-      initPlantsAndPebbles();
-    }
-    window.addEventListener('resize', resize);
-
-    // --- Environment: Plants, Pebbles, Bubbles, Light Rays ---
+    let W = window.innerWidth || 800;
+    let H = window.innerHeight || 600;
     let plants = [];
     let pebbles = [];
     const bubbles = [];
@@ -96,6 +89,12 @@
       }
     }
 
+    function resize() {
+      W = canvas.width = window.innerWidth || 800;
+      H = canvas.height = window.innerHeight || 600;
+      initPlantsAndPebbles();
+    }
+    window.addEventListener('resize', resize);
     resize();
 
     for (let i = 0; i < 28; i++) {
@@ -108,7 +107,6 @@
       });
     }
 
-    // --- Realistic Animated Fish ---
     const SPECIES = [
       { name: 'goldfish', body: '#ff7b25', belly: '#ffd280', fin: '#ffaa55', size: 1.05, shape: 'round' },
       { name: 'koi',      body: '#f5f0e6', belly: '#ffffff', fin: '#ff5233', size: 1.25, shape: 'sleek', spot: '#e84118' },
@@ -122,14 +120,13 @@
       const dir = Math.random() > 0.5 ? 1 : -1;
       return {
         ...sp,
-        x: 60 + Math.random() * (W - 120),
-        y: 80 + Math.random() * (H - 180),
+        x: W * (0.2 + Math.random() * 0.6),
+        y: H * (0.2 + Math.random() * 0.55),
         vx: dir * (0.9 + Math.random() * 0.9),
         vy: (Math.random() - 0.5) * 0.4,
         dir,
         angle: 0,
         tailPhase: Math.random() * Math.PI * 2,
-        target: null,
         eatPulse: 0
       };
     });
@@ -163,30 +160,9 @@
       }
     }
 
-    // --- MQTT Setup ---
-    const client = mqtt.connect(BROKER_URL, {
-      clientId: 'tank_' + Math.random().toString(16).slice(2, 10)
-    });
-
-    client.on('connect', () => {
-      hud.textContent = 'MQTT: connected';
-      client.subscribe(MQTT_TOPIC);
-    });
-
-    client.on('message', (topic, message) => {
-      if (topic === MQTT_TOPIC) {
-        const amt = parseInt(message.toString(), 10);
-        dropFood(Number.isFinite(amt) ? Math.min(amt, 18) : 7);
-      }
-    });
-
-    client.on('offline', () => {
-      hud.textContent = 'MQTT: reconnecting...';
-    });
-
     // Tap to feed locally, double-tap for fullscreen
     let lastTap = 0;
-    canvas.addEventListener('pointerdown', (e) => {
+    canvas.addEventListener('pointerdown', () => {
       const now = Date.now();
       if (now - lastTap < 300) {
         if (!document.fullscreenElement) {
@@ -200,7 +176,310 @@
       lastTap = now;
     });
 
-    // --- Update Loop ---
     function update(t) {
-      // Bubbles
-      for
+      for (let i = bubbles.length - 1; i >= 0; i--) {
+        const b = bubbles[i];
+        b.y -= b.speed;
+        b.x += Math.sin(t * 0.0025 + b.wobble) * 0.35;
+        if (b.y < -15) {
+          if (b.temp) bubbles.splice(i, 1);
+          else { b.y = H + 10; b.x = Math.random() * W; }
+        }
+      }
+
+      for (let i = flakes.length - 1; i >= 0; i--) {
+        const f = flakes[i];
+        f.y += f.vy;
+        f.x += Math.sin(t * 0.003 + f.drift) * 0.45;
+        f.rot += 0.02;
+        if (f.y > H - 22) { f.y = H - 22; f.vy *= 0.9; }
+      }
+
+      for (let i = ripples.length - 1; i >= 0; i--) {
+        ripples[i].r += 1.6;
+        ripples[i].life -= 0.02;
+        if (ripples[i].life <= 0) ripples.splice(i, 1);
+      }
+
+      for (const f of fishes) {
+        let nearest = null;
+        let minDist = 260;
+        for (const fl of flakes) {
+          const d = Math.hypot(fl.x - f.x, fl.y - f.y);
+          if (d < minDist) { minDist = d; nearest = fl; }
+        }
+
+        if (nearest) {
+          const dx = nearest.x - f.x;
+          const dy = nearest.y - f.y;
+          const dist = Math.hypot(dx, dy) || 1;
+          const chaseSpeed = 2.6 + (1 - f.size * 0.25);
+          f.vx += ((dx / dist) * chaseSpeed - f.vx) * 0.08;
+          f.vy += ((dy / dist) * chaseSpeed - f.vy) * 0.08;
+
+          if (dist < 22 * f.size + 8) {
+            const idx = flakes.indexOf(nearest);
+            if (idx !== -1) {
+              flakes.splice(idx, 1);
+              f.eatPulse = 1;
+              spawnBubbleBurst(f.x + f.dir * 16 * f.size, f.y, 3);
+            }
+          }
+        } else {
+          if (Math.random() < 0.012) f.vy += (Math.random() - 0.5) * 0.65;
+          if (Math.random() < 0.004) f.vx += (Math.random() - 0.5) * 1.4;
+          f.vy *= 0.985;
+          const speed = Math.hypot(f.vx, f.vy);
+          const targetCruise = 0.8 + (1.1 / f.size) * 0.4;
+          if (speed < 0.45) f.vx = f.dir * targetCruise;
+          else if (speed > targetCruise + 0.8) { f.vx *= 0.97; f.vy *= 0.97; }
+        }
+
+        f.x += f.vx;
+        f.y += f.vy;
+
+        const mx = 45 * f.size + 15;
+        if (f.x < mx) f.vx += 0.18;
+        if (f.x > W - mx) f.vx -= 0.18;
+        if (f.y < 48) f.vy += 0.14;
+        if (f.y > H - 55) f.vy -= 0.14;
+
+        if (f.vx > 0.15) f.dir = 1;
+        if (f.vx < -0.15) f.dir = -1;
+
+        const targetAngle = Math.atan2(f.vy, Math.abs(f.vx) + 0.6) * f.dir;
+        f.angle += (targetAngle - f.angle) * 0.1;
+
+        f.tailPhase += 0.12 * Math.max(0.8, Math.hypot(f.vx, f.vy));
+        if (f.eatPulse > 0) f.eatPulse = Math.max(0, f.eatPulse - 0.08);
+      }
+    }
+
+    function drawBackground(t) {
+      const grad = ctx.createLinearGradient(0, 0, 0, H);
+      grad.addColorStop(0, '#0a4a6e');
+      grad.addColorStop(0.45, '#04273e');
+      grad.addColorStop(1, '#02121f');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, W, H);
+
+      ctx.save();
+      for (let i = 0; i < 5; i++) {
+        const rx = W * (0.12 + i * 0.2) + Math.sin(t * 0.0004 + i * 1.7) * 35;
+        const rayGrad = ctx.createLinearGradient(rx, 0, rx + 70, H * 0.85);
+        rayGrad.addColorStop(0, 'rgba(130, 225, 255, 0.13)');
+        rayGrad.addColorStop(1, 'rgba(130, 225, 255, 0)');
+        ctx.fillStyle = rayGrad;
+        ctx.beginPath();
+        ctx.moveTo(rx - 25, 0);
+        ctx.lineTo(rx + 45, 0);
+        ctx.lineTo(rx + 125, H * 0.85);
+        ctx.lineTo(rx - 55, H * 0.85);
+        ctx.closePath();
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    function drawPlants(t) {
+      for (const p of plants) {
+        const sway = Math.sin(t * p.speed + p.phase) * 18;
+        ctx.save();
+        ctx.strokeStyle = `hsla(${p.hue}, 55%, 32%, 0.72)`;
+        ctx.lineWidth = p.width;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.moveTo(p.x, H);
+        ctx.quadraticCurveTo(p.x + sway * 0.5, H - p.height * 0.5, p.x + sway, H - p.height);
+        ctx.stroke();
+
+        ctx.strokeStyle = `hsla(${p.hue}, 65%, 45%, 0.35)`;
+        ctx.lineWidth = p.width * 0.4;
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    function drawSandAndPebbles() {
+      const sandGrad = ctx.createLinearGradient(0, H - 36, 0, H);
+      sandGrad.addColorStop(0, '#1d2d35');
+      sandGrad.addColorStop(1, '#101a20');
+      ctx.fillStyle = sandGrad;
+      ctx.fillRect(0, H - 28, W, 28);
+
+      for (const pb of pebbles) {
+        ctx.fillStyle = `hsl(200, 14%, ${pb.shade}%)`;
+        ctx.beginPath();
+        ctx.ellipse(pb.x, pb.y, pb.rx, pb.ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    function drawFish(f) {
+      const s = 22 * f.size;
+      const tailWag = Math.sin(f.tailPhase) * (f.size * 6.5);
+      const pulse = 1 + f.eatPulse * 0.14;
+
+      ctx.save();
+      ctx.translate(f.x, f.y);
+      ctx.rotate(f.angle);
+      ctx.scale(f.dir * pulse, pulse);
+
+      ctx.fillStyle = f.fin;
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.85, 0);
+      ctx.quadraticCurveTo(-s * 1.45, -s * 0.55 + tailWag, -s * 1.7, -s * 0.65 + tailWag);
+      ctx.quadraticCurveTo(-s * 1.35, tailWag * 0.5, -s * 1.7, s * 0.65 + tailWag);
+      ctx.quadraticCurveTo(-s * 1.45, s * 0.55 + tailWag, -s * 0.85, 0);
+      ctx.fill();
+
+      const dorsalH = f.shape === 'tall' ? s * 0.95 : s * 0.55;
+      ctx.beginPath();
+      ctx.moveTo(-s * 0.4, -s * 0.35);
+      ctx.quadraticCurveTo(0, -s * 0.35 - dorsalH, s * 0.35, -s * 0.32);
+      ctx.fill();
+
+      const bodyRx = s;
+      const bodyRy = f.shape === 'tall' ? s * 0.65 : (f.shape === 'sleek' ? s * 0.42 : s * 0.52);
+
+      ctx.globalAlpha = 1;
+      const bodyGrad = ctx.createLinearGradient(0, -bodyRy, 0, bodyRy);
+      bodyGrad.addColorStop(0, f.body);
+      bodyGrad.addColorStop(1, f.belly);
+      ctx.fillStyle = bodyGrad;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, bodyRx, bodyRy, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (f.spot) {
+        ctx.fillStyle = f.spot;
+        ctx.beginPath();
+        ctx.ellipse(-s * 0.2, -s * 0.12, s * 0.32, s * 0.2, 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.beginPath();
+        ctx.ellipse(s * 0.38, -s * 0.05, s * 0.22, s * 0.16, -0.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      if (f.stripe) {
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(-s * 0.15, -bodyRy * 0.92, s * 0.22, bodyRy * 1.84);
+        ctx.fillRect(s * 0.32, -bodyRy * 0.72, s * 0.16, bodyRy * 1.44);
+      }
+
+      const finFlutter = Math.sin(f.tailPhase * 1.2) * 0.25;
+      ctx.save();
+      ctx.translate(s * 0.1, s * 0.12);
+      ctx.rotate(finFlutter);
+      ctx.fillStyle = f.fin;
+      ctx.globalAlpha = 0.65;
+      ctx.beginPath();
+      ctx.ellipse(-s * 0.18, s * 0.1, s * 0.3, s * 0.14, 0.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(s * 0.58, -s * 0.12, s * 0.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#0a0a0a';
+      ctx.beginPath();
+      ctx.arc(s * 0.62, -s * 0.12, s * 0.08, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(s * 0.64, -s * 0.15, s * 0.03, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawFlakes() {
+      for (const fl of flakes) {
+        ctx.save();
+        ctx.translate(fl.x, fl.y);
+        ctx.rotate(fl.rot);
+        ctx.fillStyle = fl.color;
+        ctx.fillRect(-fl.size / 2, -fl.size / 3, fl.size, fl.size * 0.65);
+        ctx.restore();
+      }
+    }
+
+    function drawBubbles() {
+      for (const b of bubbles) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(200, 240, 255, 0.55)';
+        ctx.fillStyle = 'rgba(200, 240, 255, 0.14)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.7)';
+        ctx.beginPath();
+        ctx.arc(b.x - b.r * 0.3, b.y - b.r * 0.3, b.r * 0.25, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    function drawRipples() {
+      for (const rp of ripples) {
+        ctx.save();
+        ctx.strokeStyle = `rgba(190, 240, 255, ${rp.life * 0.6})`;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.ellipse(rp.x, rp.y, rp.r * 2.2, rp.r * 0.5, 0, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+
+    // 1) Start the aquarium loop IMMEDIATELY so fish always appear
+    function loop(t) {
+      update(t);
+      drawBackground(t);
+      drawPlants(t);
+      drawSandAndPebbles();
+      drawRipples();
+      drawFlakes();
+      for (const f of fishes) drawFish(f);
+      drawBubbles();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    // 2) Connect to MQTT safely once the script loads
+    function initMQTT() {
+      if (typeof mqtt === 'undefined') {
+        hud.textContent = 'MQTT: loading...';
+        setTimeout(initMQTT, 500);
+        return;
+      }
+      try {
+        const client = mqtt.connect(BROKER_URL, {
+          clientId: 'tank_' + Math.random().toString(16).slice(2, 10)
+        });
+        client.on('connect', () => {
+          hud.textContent = 'MQTT: connected';
+          client.subscribe(MQTT_TOPIC);
+        });
+        client.on('message', (topic, message) => {
+          if (topic === MQTT_TOPIC) {
+            const amt = parseInt(message.toString(), 10);
+            dropFood(Number.isFinite(amt) ? Math.min(amt, 18) : 7);
+          }
+        });
+        client.on('offline', () => {
+          hud.textContent = 'MQTT: reconnecting...';
+        });
+      } catch (e) {
+        hud.textContent = 'MQTT: offline (tap to feed)';
+      }
+    }
+    window.addEventListener('load', initMQTT);
+  </script>
+</body>
+</html>
